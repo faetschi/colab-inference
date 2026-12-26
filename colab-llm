@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Run an LLM on a Google Colab G4 GPU and use it as a local OpenAI-compatible API.
+
+  colab-llm                  guided setup and start
+  colab-llm start MODEL      start or switch model: qwen, glm, deepseek
+  colab-llm status | logs    see what is running
+  colab-llm pi               open the Pi coding agent on the running model
+  colab-llm stop             release the GPU (it uses compute units until you do)
+
+Environment: PORT (8080), AGENTS (1), CTX (65536), EXTRA (llama-server flags).
+"""
+import json, os, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+NAME = "colab-llm"
+HOME = Path.home()
+STATE = HOME / ".local/state/colab-llm"
+PORT = os.environ.get("PORT", "8080")
+URL = f"http://localhost:{PORT}/v1"
+SERVE = Path(__file__).resolve().parent / "serve.py"
+MODELS = {
+    "qwen": "Qwen4-35B-A3B, vLLM. Best for several agents at once. 60 GB download",
+    "glm": "GLM-5.3-Flash 2-bit, llama.cpp. 109 GB download",
+    "deepseek": "DeepSeek-V4.1-Flash-1214 1.75-bit, llama.cpp. 232 GB download",
+}
+
+
+def colab(*args, **kw):
+    return subprocess.run(["colab", *args], text=True, **kw)
+
+
+def served():
+    """The model the local API answers with, or None."""
+    try:
+        with urllib.request.urlopen(f"{URL}/models", timeout=5) as r:
+            return json.load(r)["data"][0]
+    except (OSError, ValueError, LookupError):
+        return None
+
+
+def stop_local():
+    # Matches only this tool's background `colab exec` and tunnel, never your other sessions.
+    subprocess.run(["pkill", "-f", f"[-]s {NAME} "])
+
+
+def background(cmd, log):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / log, "w") as f:
+        return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+
+
+def last_line(log):
+    text = (STATE / log).read_text(errors="replace").replace("\r", "\n").split("\n")
+    return next((x.strip() for x in reversed(text) if x.strip()), "")
+
+
+def gpu_name():
+    # The first connection to a fresh machine often drops and then hangs, so retry it.
+    code = "import subprocess; print(subprocess.getoutput('nvidia-smi --query-gpu=name --format=csv,noheader'))"
+    for _ in range(4):
+        try:
+            out = colab("exec", "-s", NAME, input=code, capture_output=True, timeout=45)
+            if out.returncode == 0:
+                return out.stdout.strip()
+        except subprocess.TimeoutExpired:
+            pass
+    return "no answer from the machine"
+
+
+def configure_pi():
+    model = served()
+    path = Path(os.environ.get("PI_CODING_AGENT_DIR", HOME / ".pi/agent")) / "models.json"
+    try:
+        config = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError:
+        sys.exit(f"{path} is not plain JSON, so it was left alone. Add {URL} there by hand.")
+    context = model.get("max_model_len") or model.get("meta", {}).get("n_ctx") or 65536
+    config.setdefault("providers", {})["colab"] = {
+        "baseUrl": URL, "api": "openai-completions", "apiKey": "none",
+        "models": [{"id": model["id"], "reasoning": True, "contextWindow": context,
+                    "maxTokens": min(32768, context // 2)}],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2) + "\n")
+    return model["id"]
+
+
+def start(model):
+    if model not in MODELS:
+        sys.exit(f"Unknown model '{model}'. Choose: {', '.join(MODELS)}")
+    stop_local()
+    if served():
+        sys.exit(f"Port {PORT} already answers. Stop that server or set PORT to another number.")
+    if colab("status", "-s", NAME, capture_output=True).returncode:
+        print("Asking Colab for a G4 GPU (up to 10 minutes when they are scarce) ...", flush=True)
+        if colab("new", "-s", NAME, "--gpu", "G4").returncode:
+            sys.exit("No G4 right now, nothing was reserved. Try again later, or check that your plan includes it.")
+    else:
+        # Switching models: stop the old one. Colab allows one SSH connection, so let the old tunnel close first.
+        time.sleep(6)
+        colab("ssh", "-s", NAME, "--", "pkill -f '[l]lama-server|[v]llm serve|[h]f download'; sleep 3",
+              capture_output=True, stdin=subprocess.DEVNULL)
+    gpu = gpu_name()
+    if "RTX PRO 6000" not in gpu:
+        colab("stop", "-s", NAME)
+        sys.exit(f"Colab did not give you a G4, so the machine was released. Got: {gpu}")
+    print("GPU:", gpu)
+
+    env = [x for k in ("AGENTS", "CTX", "EXTRA") if k in os.environ for x in ("--env", f"{k}={os.environ[k]}")]
+    job = background(["colab", "exec", "-s", NAME, "--timeout", "0", "--env", f"MODEL={model}", *env,
+                      "-f", str(SERVE)], "serve.log")
+    # --proxy-mode would create (and bill) a new machine if this one is gone, hence the status check.
+    background(["bash", "-c", f"while colab status -s {NAME} ; do ssh -N -L {PORT}:127.0.0.1:18080 "
+                "-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StrictHostKeyChecking=no "
+                "-o UserKnownHostsFile=/dev/null "
+                f"-o ProxyCommand='colab ssh --proxy-mode -s {NAME} ' root@colab; sleep 5; done"], "tunnel.log")
+
+    print(f"Starting {model}. The download takes a while; Ctrl-C leaves it running.")
+    began = time.time()
+    while not served():
+        if job.poll() is not None or "Connection was lost" in last_line("serve.log"):
+            sys.exit(f"The server stopped. Last line: {last_line('serve.log')}\n"
+                     f"See 'colab-llm logs'. The GPU is still reserved: 'colab-llm start {model}' tries again, "
+                     "'colab-llm stop' releases it.")
+        print(f"\r\033[K{(time.time() - began) / 60:4.1f} min  {last_line('serve.log')[:90]}", end="", flush=True)
+        time.sleep(5)
+    configure_pi()
+    print(f"\n\nReady.\n  API:    {URL}   model: {model}   key: anything\n  Agent:  colab-llm pi\n"
+          "  Stop:   colab-llm stop   (it uses compute units until you do)")
+
+
+def guided():
+    print("\ncolab-llm: an LLM on a Colab G4, as a local API\n")
+    print("1. Google account. If a link appears, open it, sign in with your Google AI account and paste the code.\n")
+    if colab("usage").returncode:
+        sys.exit("Google sign-in failed. Run 'colab-llm' to try again.")
+    print("\nA G4 uses about 10 to 12 units per hour.\n\n2. Pick a model:")
+    names = list(MODELS)
+    for i, name in enumerate(names, 1):
+        print(f"   {i}) {name:9} {MODELS[name]}")
+    choice = input("   Number, or Enter to quit: ").strip()
+    if choice not in ("1", "2", "3"):
+        return print("Nothing started. Run 'colab-llm' whenever you are ready.")
+    start(names[int(choice) - 1])
+    if shutil.which("pi") and input("\n3. Open the Pi coding agent now? [y/N] ").strip().lower() == "y":
+        pi()
+
+
+def pi():
+    if not served():
+        sys.exit("No model is running. Start one with 'colab-llm start qwen'.")
+    os.execvp("pi", ["pi", "--provider", "colab", "--model", configure_pi(), *sys.argv[2:]])
+
+
+def status():
+    model = served()
+    print(f"API: {URL} serving {model['id']}" if model else "API: not answering")
+    colab("sessions")
+    colab("usage")
+
+
+def stop():
+    stop_local()
+    if colab("stop", "-s", NAME).returncode:
+        print("Colab reported a problem. Check that nothing is still running:")
+    colab("sessions")
+
+
+def main():
+    cmd, args = (sys.argv[1:2] or [""])[0], sys.argv[2:]
+    if cmd == "start" and len(args) == 1:
+        start(args[0])
+    elif cmd == "logs":
+        os.execvp("tail", ["tail", "-n", "40", "-f", str(STATE / "serve.log")])
+    elif cmd in ("", "pi", "status", "stop"):
+        {"": guided, "pi": pi, "status": status, "stop": stop}[cmd]()
+    else:
+        print(__doc__)
+        sys.exit(cmd not in ("-h", "--help", "help"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped waiting. If a model was starting, it still is: 'colab-llm status' or 'colab-llm stop'.")

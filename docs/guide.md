@@ -1,0 +1,61 @@
+# Setup guide
+
+## First run
+
+1. Run the install command from the [README](../README.md) in a WSL or Linux terminal.
+2. Open the link it prints, sign in with the Google account that has your AI plan, and paste the code back.
+3. Pick a model. Asking for a G4 can take up to 10 minutes when they are scarce.
+4. Wait for `Ready`, then run `colab-llm pi` or connect your own client.
+5. Run `colab-llm stop` when you are done, and check that it lists no active sessions.
+
+On WSL, keep one terminal open while you work. Windows shuts WSL down when it is idle, which closes the tunnel but **does not** stop the Colab machine.
+
+## Settings
+
+Put these in front of `colab-llm start`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | 8080 | Local port. Also set it for `pi` and `status` |
+| `AGENTS` | 1 | `glm`, `deepseek`: requests served at once |
+| `CTX` | 65536 | `glm`, `deepseek`: context in tokens, shared by all agents |
+| `EXTRA` | | `glm`, `deepseek`: extra `llama-server` flags |
+
+```bash
+AGENTS=4 CTX=131072 colab-llm start glm
+EXTRA="--fit off -ngl all --moe-cache-fit" colab-llm start deepseek   # may be faster; compare tok/s in the logs
+```
+
+`glm` and `deepseek` are larger than the GPU's memory, so part of them runs from normal RAM. `qwen` needs no settings.
+
+## Problems
+
+| You see | Do this |
+|---|---|
+| `No G4 right now` | Try later. Nothing was reserved |
+| `The server stopped` | `colab-llm logs`, then `start` again (keeps the downloads) or `stop` |
+| API stops answering | `colab-llm status`. If the session is still listed, run `start` with the same model |
+| Port already answers | `PORT=8090 colab-llm start qwen` |
+| `colab-llm` or `pi` not found | Open a new terminal |
+
+## Add a model, e.g. GLM-5.4-Flash
+
+Not released as of 26 December 2026. Once a GGUF exists:
+
+1. In `serve.py`, change the `-hf` line to the new repo and quant, and raise `LLAMA` to a [release](https://github.com/ggml-org/llama.cpp/releases) that supports it.
+2. Choose a file under about 85 GB to stay fully on the GPU. Up to about 200 GB can work, partly from RAM and slower.
+3. Run `./install.sh` in your clone to install the change.
+
+## Security
+
+- The API listens only on your machine and reaches Colab through SSH. Keep it that way: Colab [does not allow](https://research.google.com/colaboratory/faq.html) unrelated web services.
+- Without a desktop keyring (normal on WSL), your Colab login is stored unencrypted in `~/.local/share/python_keyring`, readable only by your user. `colab logout` removes it.
+- Pi's `~/.pi/agent/models.json` gets one added provider, `colab`. Existing entries are kept.
+
+## Uninstall
+
+```bash
+colab-llm stop; colab logout
+uv tool uninstall google-colab-cli
+rm -rf ~/.local/bin/colab-llm ~/.local/share/colab-llm ~/.local/state/colab-llm
+```
