@@ -5,9 +5,10 @@
   colab-llm start MODEL      start or switch model: qwen, glm, deepseek
   colab-llm status | logs    see what is running
   colab-llm pi               open the Pi coding agent on the running model
-  colab-llm stop             release the GPU (it uses compute units until you do)
+  colab-llm stop             release the GPU now
 
-Environment: PORT (8080), AGENTS (1), CTX (65536), EXTRA (llama-server flags).
+Environment: PORT (8080), IDLE (30: minutes unused before the GPU is released, 0 = never),
+             AGENTS (1), CTX (65536), EXTRA (llama-server flags).
 """
 import json, os, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -16,6 +17,7 @@ NAME = "colab-llm"
 HOME = Path.home()
 STATE = HOME / ".local/state/colab-llm"
 PORT = os.environ.get("PORT", "8080")
+IDLE = os.environ.get("IDLE", "30")
 URL = f"http://localhost:{PORT}/v1"
 SERVE = Path(__file__).resolve().parent / "serve.py"
 MODELS = {
@@ -88,6 +90,8 @@ def configure_pi():
 def start(model):
     if model not in MODELS:
         sys.exit(f"Unknown model '{model}'. Choose: {', '.join(MODELS)}")
+    if not (IDLE.isascii() and IDLE.isdigit()):
+        sys.exit("IDLE must be a whole number of minutes, or 0 to keep the GPU until you stop it.")
     stop_local()
     if served():
         sys.exit(f"Port {PORT} already answers. Stop that server or set PORT to another number.")
@@ -106,7 +110,7 @@ def start(model):
         sys.exit(f"Colab did not give you a G4, so the machine was released. Got: {gpu}")
     print("GPU:", gpu)
 
-    env = [x for k in ("AGENTS", "CTX", "EXTRA") if k in os.environ for x in ("--env", f"{k}={os.environ[k]}")]
+    env = [x for k in ("IDLE", "AGENTS", "CTX", "EXTRA") if k in os.environ for x in ("--env", f"{k}={os.environ[k]}")]
     job = background(["colab", "exec", "-s", NAME, "--timeout", "0", "--env", f"MODEL={model}", *env,
                       "-f", str(SERVE)], "serve.log")
     # --proxy-mode would create (and bill) a new machine if this one is gone, hence the status check.
@@ -126,7 +130,7 @@ def start(model):
         time.sleep(5)
     configure_pi()
     print(f"\n\nReady.\n  API:    {URL}   model: {model}   key: anything\n  Agent:  colab-llm pi\n"
-          "  Stop:   colab-llm stop   (it uses compute units until you do)")
+          f"  Stop:   colab-llm stop   ({f'automatic after {IDLE} unused minutes' if int(IDLE) else 'automatic stop is off'})")
 
 
 def guided():

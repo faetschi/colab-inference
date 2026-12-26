@@ -1,20 +1,55 @@
 # Runs ON the Colab G4, sent there by `colab-llm start`. Settings arrive as environment variables.
 # Stays in the foreground so the Colab kernel counts as busy while the API is in use.
-import glob, os, shlex, shutil, subprocess
+import glob, os, re, shlex, shutil, subprocess, threading, time, urllib.request
 
 MODEL = os.environ["MODEL"]                       # qwen (vLLM), glm or deepseek (llama.cpp)
 AGENTS = os.environ.get("AGENTS", "1")            # llama.cpp: requests served at once; they share CTX
 CTX = os.environ.get("CTX", "65536")              # llama.cpp: context in tokens
 EXTRA = shlex.split(os.environ.get("EXTRA", ""))  # llama.cpp: extra llama-server flags
+IDLE = int(os.environ.get("IDLE", "30"))          # minutes without requests before the GPU is released; 0 = never
 LLAMA = "b13721"                                  # llama.cpp release; raise it for newer models
 
 DISK = "/content/models"
 # Port 18080 because Colab itself uses 8080 on the machine.
 
 
+JOB = None                              # the command sh() is running
+RUN = globals().get("RUN", 0) + 1       # the kernel outlives this script, so a newer run retires the older watcher
+
+
+def activity(metrics, before):
+    """(was the engine used since the last look?, its counters now)"""
+    now = re.findall(r"^(?:llamacpp:(?:prompt_tokens|tokens_predicted)_total|"
+                     r"vllm:(?:prompt|generation)_tokens_total)\b.* (\S+)$", metrics, re.M)
+    running = re.findall(r"^(?:llamacpp:requests_processing|vllm:num_requests_running)\b.* (\S+)$", metrics, re.M)
+    # No counters means the engine renamed them: keep the GPU rather than cut off someone's work.
+    return not now or now != before or any(float(x) for x in running), now
+
+
+def watch(run):
+    from google.colab import runtime
+    last, counters = time.time(), None
+    while run == RUN:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:18080/metrics", timeout=10) as r:
+                used, counters = activity(r.read().decode(), counters)
+        except OSError:
+            used = JOB is not None and JOB.poll() is None  # still installing, downloading or loading
+        if used:
+            last = time.time()
+        elif time.time() - last > IDLE * 60:
+            print(f"Idle for {IDLE} minutes: releasing the GPU.", flush=True)
+            try:
+                runtime.unassign()
+            except Exception as e:
+                print("Release failed, trying again:", e, flush=True)
+        time.sleep(20)
+
+
 def sh(cmd):
+    global JOB
     print("$", cmd, flush=True)
-    p = subprocess.Popen(cmd, shell=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p = JOB = subprocess.Popen(cmd, shell=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for line in p.stdout:
         print(line, end="", flush=True)
     if p.wait():
@@ -26,6 +61,9 @@ def one(pattern):
     assert hits, f"not found: {pattern}"
     return hits[0]
 
+
+if IDLE:
+    threading.Thread(target=watch, args=(RUN,), daemon=True).start()
 
 # The models do not fit on the disk together, so switching drops the previous one.
 for old in glob.glob(f"{DISK}/*"):
@@ -68,4 +106,4 @@ else:
     model = ["-hf", "unsloth/GLM-5.3-Flash-GGUF:UD-Q2_K_XL", "--no-mmproj"]
 
 sh(shlex.join([server, *model, "--alias", MODEL, "--host", "127.0.0.1", "--port", "18080",
-               "-c", CTX, "-np", AGENTS, "--kv-unified", *EXTRA]))
+               "-c", CTX, "-np", AGENTS, "--kv-unified", "--metrics", *EXTRA]))

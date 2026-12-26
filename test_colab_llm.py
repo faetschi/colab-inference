@@ -1,5 +1,5 @@
 """Offline checks with a fake `colab` command. Run: python3 test_colab_llm.py"""
-import json, os, subprocess, tempfile, threading, unittest
+import ast, json, os, re, subprocess, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -53,6 +53,25 @@ class Test(unittest.TestCase):
     def test_unknown_model_asks_for_nothing(self):
         self.assertNotEqual(self.run_cli("start", "gpt").returncode, 0)
         self.assertFalse((self.home / "calls").exists())
+
+    def test_bad_idle_asks_for_nothing(self):
+        self.assertIn("whole number", self.run_cli("start", "qwen", IDLE="30m").stderr)
+        self.assertFalse((self.home / "calls").exists())
+
+    def test_idle_detection(self):
+        tree = ast.parse((CLI.parent / "serve.py").read_text())
+        tree.body = [n for n in tree.body if getattr(n, "name", "") == "activity"]
+        scope = {"re": re}
+        exec(compile(tree, "serve.py", "exec"), scope)
+        for tokens, running in (
+            ("llamacpp:tokens_predicted_total", "llamacpp:requests_processing"),
+            ('vllm:generation_tokens_total{engine="0",model_name="qwen"}', 'vllm:num_requests_running{engine="0"}'),
+        ):
+            used = lambda n, r, before: scope["activity"](f"# HELP x\n{tokens} {n}\n{running} {r}\n", before)[0]
+            self.assertFalse(used(5, 0, ["5"]))
+            self.assertTrue(used(6, 0, ["5"]))
+            self.assertTrue(used(5, 1.0, ["5"]))
+        self.assertTrue(scope["activity"]("renamed_metric 1\n", [])[0])
 
     def test_pi_config_is_merged_or_left_alone(self):
         server = HTTPServer(("127.0.0.1", 0), Api)

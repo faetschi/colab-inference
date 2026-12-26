@@ -4,12 +4,10 @@ Run a large open model on a Google Colab **G4** (RTX PRO 6000, 96 GB) and use it
 
 ## Prerequisites
 
-- **A Google account with Colab units:** Google AI Pro or Ultra, or Colab Pro or Pro+. Run `colab-llm status` after installing to see your balance. In some countries the Google AI plans show 0 units.
-- **Linux, or Windows with WSL 2.** No WSL yet? Run `wsl --install -d Ubuntu` in PowerShell.
-- **A few standard tools:** `sudo apt install curl openssh-client python3 procps xz-utils`. Ubuntu usually has them already.
-- **An SSH key without a passphrase,** because the tunnel runs in the background. If you have no key, the installer creates one.
+1. **Google AI Pro or Ultra** (or Colab Pro / Pro+). This pays for the GPU.
+2. **Linux, or Windows with WSL.** To get WSL, run `wsl --install -d Ubuntu` in PowerShell.
 
-You do **not** need a GPU, free space for the models, or a Hugging Face account.
+That's all. You don't need your own GPU or disk space for the models. The installer sets up the rest and tells you if something is missing.
 
 ## Install (WSL or Linux)
 
@@ -27,7 +25,7 @@ colab-llm start qwen    # start, or switch model
 colab-llm pi            # coding agent on the running model
 colab-llm status        # what is running, units left
 colab-llm logs
-colab-llm stop          # release the GPU. Units are used until you do this
+colab-llm stop          # release the GPU
 ```
 
 Any other client: base URL `http://localhost:8080/v1`, any API key, model name as below.
@@ -43,10 +41,11 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 ## Know before you start
 
 - **Units:** a G4 uses about 10 to 12 units per hour. Google AI Pro includes 200 a month. Downloads count too.
+- **Automatic stop:** after 30 minutes without requests the GPU is released, even if your PC is off. Run `colab-llm stop` when you are done to save those 30 minutes.
 - **G4s are often unavailable,** and Google has at times limited them to higher plans. A failed request costs nothing.
 - **Models never touch your disk.** They download straight to the Colab machine's temporary cloud disk (about 250 GB on a G4), over Google's connection. Your PC only holds the small tools.
-- **Everything on the Colab machine is deleted** when you stop it, so each new start downloads again.
+- **Everything on the Colab machine is deleted** when it stops, so each new start downloads again.
 
-Status: the launch, tunnel, API and Pi were tested on a Colab T4 with a small model. The three models above have not been run on a G4 yet.
+Status: the launch, tunnel, API, Pi and automatic stop were tested on a Colab T4 with small models on both engines. The three models above have not been run on a G4 yet.
 
 More: [setup guide](docs/guide.md)

@@ -8,7 +8,7 @@
 4. Wait for `Ready`, then run `colab-llm pi` or connect your own client.
 5. Run `colab-llm stop` when you are done, and check that it lists no active sessions.
 
-On WSL, keep one terminal open while you work. Windows shuts WSL down when it is idle, which closes the tunnel but **does not** stop the Colab machine.
+On WSL, keep one terminal open while you work. Windows shuts WSL down when it is idle, which closes the tunnel. The Colab machine keeps running until its automatic stop.
 
 ## Settings
 
@@ -17,6 +17,7 @@ Put these in front of `colab-llm start`:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | 8080 | Local port. Also set it for `pi` and `status` |
+| `IDLE` | 30 | Minutes without requests before the GPU is released. 0 turns this off |
 | `AGENTS` | 1 | `glm`, `deepseek`: requests served at once |
 | `CTX` | 65536 | `glm`, `deepseek`: context in tokens, shared by all agents |
 | `EXTRA` | | `glm`, `deepseek`: extra `llama-server` flags |
@@ -32,6 +33,10 @@ EXTRA="--fit off -ngl all --moe-cache-fit" colab-llm start deepseek   # may be f
 
 | You see | Do this |
 |---|---|
+| Fewer units than you expect | You may be signed in with another Google account. `colab logout`, then `colab-llm` to sign in again |
+| `Missing ...` during install | `sudo apt install curl openssh-client python3 procps xz-utils` |
+| Tunnel fails and your SSH key has a passphrase | The tunnel runs in the background and cannot ask for it. Load the key with `ssh-add` first |
+| The API is gone after a break | The automatic stop released the GPU. `start` again, or raise `IDLE` |
 | `No G4 right now` | Try later. Nothing was reserved |
 | `The server stopped` | `colab-llm logs`, then `start` again (keeps the downloads) or `stop` |
 | API stops answering | `colab-llm status`. If the session is still listed, run `start` with the same model |
