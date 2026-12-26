@@ -2,6 +2,15 @@
 
 Run a large open model on a Google Colab **G4** (RTX PRO 6000, 96 GB) and use it on your own machine as an OpenAI-compatible API. It uses the Colab units included in Google AI Pro or Ultra.
 
+## Prerequisites
+
+- **A Google account with Colab units:** Google AI Pro or Ultra, or Colab Pro or Pro+. Run `colab-llm status` after installing to see your balance. In some countries the Google AI plans show 0 units.
+- **Linux, or Windows with WSL 2.** No WSL yet? Run `wsl --install -d Ubuntu` in PowerShell.
+- **A few standard tools:** `sudo apt install curl openssh-client python3 procps xz-utils`. Ubuntu usually has them already.
+- **An SSH key without a passphrase,** because the tunnel runs in the background. If you have no key, the installer creates one.
+
+You do **not** need a GPU, free space for the models, or a Hugging Face account.
+
 ## Install (WSL or Linux)
 
 ```bash
