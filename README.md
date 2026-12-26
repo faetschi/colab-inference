@@ -23,7 +23,7 @@ colab-llm stop          # release the GPU. Units are used until you do this
 
 Any other client: base URL `http://localhost:8080/v1`, any API key, model name as below.
 
-| Model | What runs | Engine | Download |
+| Model | What runs | Engine | Download (to Colab) |
 |---|---|---|---|
 | `qwen` | Qwen4-35B-A3B FP8 | vLLM | 60 GB |
 | `glm` | GLM-5.3-Flash, 2-bit | llama.cpp | 109 GB |
@@ -35,7 +35,8 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 
 - **Units:** a G4 uses about 10 to 12 units per hour. Google AI Pro includes 200 a month. Downloads count too.
 - **G4s are often unavailable,** and Google has at times limited them to higher plans. A failed request costs nothing.
-- **Everything on the machine is deleted** when you stop it, so each new start downloads again.
+- **Models never touch your disk.** They download straight to the Colab machine's temporary cloud disk (about 250 GB on a G4), over Google's connection. Your PC only holds the small tools.
+- **Everything on the Colab machine is deleted** when you stop it, so each new start downloads again.
 
 Status: the launch, tunnel, API and Pi were tested on a Colab T4 with a small model. The three models above have not been run on a G4 yet.
 
