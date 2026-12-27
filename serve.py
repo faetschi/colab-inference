@@ -2,12 +2,13 @@
 # Stays in the foreground so the Colab kernel counts as busy while the API is in use.
 import glob, os, re, shlex, shutil, subprocess, threading, time, urllib.request
 
-MODEL = os.environ["MODEL"]                       # qwen (vLLM), glm or deepseek (llama.cpp)
-AGENTS = os.environ.get("AGENTS", "1")            # llama.cpp: requests served at once; they share CTX
-CTX = os.environ.get("CTX", "65536")              # llama.cpp: context in tokens
-EXTRA = shlex.split(os.environ.get("EXTRA", ""))  # llama.cpp: extra llama-server flags
+MODEL = os.environ["MODEL"]                       # qwen (vLLM), deepseek (Strata), glm or deepseek-llama (llama.cpp)
+AGENTS = os.environ.get("AGENTS", "1")            # not for vLLM: requests served at once
+CTX = os.environ.get("CTX") or ("262144" if MODEL == "deepseek" else "65536")  # Strata: per agent, llama.cpp: shared
+EXTRA = shlex.split(os.environ.get("EXTRA", ""))  # extra flags for the engine; they win over the ones below
 IDLE = int(os.environ.get("IDLE", "15"))          # minutes without requests before the GPU is released; 0 = never
 LLAMA = "b13721"                                  # llama.cpp release; raise it for newer models
+STRATA = "v0.2.44"
 
 DISK = "/content/models"
 # Port 18080 because Colab itself uses 8080 on the machine.
@@ -31,7 +32,9 @@ def watch(run):
     last, counters = time.time(), None
     while run == RUN:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:18080/metrics", timeout=10) as r:
+            # Strata answers in JSON unless asked for text, and then uses vLLM's names.
+            ask = urllib.request.Request("http://127.0.0.1:18080/metrics", headers={"Accept": "text/plain"})
+            with urllib.request.urlopen(ask, timeout=10) as r:
                 used, counters = activity(r.read().decode(), counters)
         except OSError:
             used = JOB is not None and JOB.poll() is None  # still installing, downloading or loading
@@ -83,8 +86,23 @@ if MODEL == "qwen":
        "--host 127.0.0.1 --port 18080 --trust-remote-code --enable-prefix-caching --tensor-parallel-size 1 "
        "--max-model-len auto --disable-flashinfer-autotune --kv-cache-dtype nvfp4 "
        "--attention-config.indexer_kv_dtype fp8 --enable-auto-tool-choice --tool-call-parser qwen4 "
-       f"--reasoning-parser qwen4 --speculative-config '{spec}'")
+       f"--reasoning-parser qwen4 --speculative-config '{spec}' {shlex.join(EXTRA)}")
     raise SystemExit
+
+if MODEL == "deepseek":
+    # 223 GB on a disk of about 253 GB, so vLLM's files have to go.
+    sh("rm -rf /content/vllm ~/.cache/uv")
+    feed = f"https://github.com/Niko1221/Strata/releases/download/{STRATA}"
+    sh(f"curl -fsSL {feed}/install.sh -o /tmp/strata.sh && STRATA_FEED={feed} sh /tmp/strata.sh")
+    repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+    sh(f"hf download {repo} --include '*RCO-IQ1_S*.gguf' --include '*Engram-IQ4_NL.gguf' --include 'dspark-*.gguf' "
+       f"--local-dir {DISK}/deepseek")
+    strata = os.path.expanduser("~/.local/bin/strata")
+    sh(shlex.join([strata, "launch", "--family", "deepseek41", "--model", "GSQ-RCO-IQ1_S",
+                   "--model-path", f"{DISK}/deepseek", "--context", CTX, "--parallel", AGENTS, "--vision", "off",
+                   "--port", "18080", "--feed", feed, "--yes", "--no-tui", *EXTRA]))
+    # Strata serves in the background; wait here so that the kernel stays busy.
+    sh("while curl -sf -m 60 http://127.0.0.1:18080/v1/models >/dev/null; do sleep 15; done; echo 'Strata stopped'; exit 1")
 
 if not glob.glob("/content/llama/**/llama-server", recursive=True):
     base = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA}"
@@ -95,12 +113,12 @@ server = one("/content/llama/**/llama-server")
 libs = sorted({os.path.dirname(p) for p in glob.glob("/content/llama/**/*.so*", recursive=True)})
 os.environ["LD_LIBRARY_PATH"] = ":".join(libs + [os.environ.get("LD_LIBRARY_PATH", "")])
 
-if MODEL == "deepseek":
+if MODEL == "deepseek-llama":
     # 232 GB on a disk of about 253 GB, so vLLM's files have to go. Engram is read from disk while running.
     sh("rm -rf /content/vllm ~/.cache/uv")
     repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
-    sh(f"hf download {repo} --include '*RCO-IQ1_M*.gguf' --include '*Engram-IQ4_NL.gguf' --local-dir {DISK}/deepseek")
-    model = ["-m", one(f"{DISK}/deepseek/*IQ1_M-00001-of-*.gguf"), "--ple", one(f"{DISK}/deepseek/*Engram*.gguf"),
+    sh(f"hf download {repo} --include '*RCO-IQ1_M*.gguf' --include '*Engram-IQ4_NL.gguf' --local-dir {DISK}/{MODEL}")
+    model = ["-m", one(f"{DISK}/{MODEL}/*IQ1_M-00001-of-*.gguf"), "--ple", one(f"{DISK}/{MODEL}/*Engram*.gguf"),
              "--temp", "1.0", "--top-p", "1.0"]
 else:
     model = ["-hf", "unsloth/GLM-5.3-Flash-GGUF:UD-Q2_K_XL", "--no-mmproj"]

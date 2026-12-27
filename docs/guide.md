@@ -18,16 +18,35 @@ Put these in front of `colab-llm start`:
 |---|---|---|
 | `PORT` | 8080 | Local port. Also set it for `pi` and `status` |
 | `IDLE` | 15 | Minutes without requests before the GPU is released. 0 turns this off |
-| `AGENTS` | 1 | `glm`, `deepseek`: requests served at once |
-| `CTX` | 65536 | `glm`, `deepseek`: context in tokens, shared by all agents |
-| `EXTRA` | | `glm`, `deepseek`: extra `llama-server` flags |
+| `AGENTS` | 1 | Requests served at once. `qwen` needs no setting. `deepseek` allows up to 8 |
+| `CTX` | see right | Context in tokens. `deepseek`: 262144 **per agent**; 524288 is the next size. llama.cpp models: 65536 **shared** by all agents. `qwen` uses the largest that fits |
+| `EXTRA` | | Extra flags for the engine: `vllm serve`, `strata launch` or `llama-server` |
 
 ```bash
 AGENTS=4 CTX=131072 colab-llm start glm
-EXTRA="--fit off -ngl all --moe-cache-fit" colab-llm start deepseek   # may be faster; compare tok/s in the logs
+AGENTS=2 colab-llm start deepseek                  # 2 agents with 256K each
+CTX=524288 colab-llm start deepseek                # 1 agent with 512K
+EXTRA="--fit off -ngl all --moe-cache-fit" colab-llm start glm   # may be faster
 ```
 
-`glm` and `deepseek` are larger than the GPU's memory, so part of them runs from normal RAM. `qwen` needs no settings.
+All models except `qwen` are larger than the GPU's memory, so part of them runs from normal RAM.
+
+## Measure
+
+```bash
+colab-llm bench                                   # speed with short prompts
+colab-llm bench --context 250000 --agents 4       # 4 agents, each with its own 250,000 tokens
+```
+
+| Result | Meaning |
+|---|---|
+| `one_agent_tok_s`, `all_agents_tok_s` | Speed with short prompts: one request, and all agents added up |
+| `tok_s_at_context` | Speed per agent with the full context loaded |
+| `first_token_s`, `second_turn_first_token_s` | Longest wait for the first and second question |
+| `reused` | Share of the second question's context that was not read again. Should be close to 1 |
+| `codes_found` | Hidden codes the model found in the middle and at the end of the text |
+
+Results are also added to `~/.local/state/colab-llm/bench.jsonl`.
 
 ## Problems
 

@@ -2,13 +2,14 @@
 """Run an LLM on a Google Colab G4 GPU and use it as a local OpenAI-compatible API.
 
   colab-llm                  guided setup and start
-  colab-llm start MODEL      start or switch model: qwen, glm, deepseek
+  colab-llm start MODEL      start or switch model: qwen, deepseek, glm, deepseek-llama
   colab-llm status | logs    see what is running
   colab-llm pi               open the Pi coding agent on the running model
+  colab-llm bench            measure speed, context reuse and recall: --context 2000 --agents 1
   colab-llm stop             release the GPU now
 
 Environment: PORT (8080), IDLE (15: minutes unused before the GPU is released, 0 = never),
-             AGENTS (1), CTX (65536), EXTRA (llama-server flags).
+             AGENTS (1), CTX (context in tokens), EXTRA (engine flags). See docs/guide.md.
 """
 import json, os, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -22,8 +23,9 @@ URL = f"http://localhost:{PORT}/v1"
 SERVE = Path(__file__).resolve().parent / "serve.py"
 MODELS = {
     "qwen": "Qwen4-35B-A3B, vLLM. Best for several agents at once. 60 GB download",
+    "deepseek": "DeepSeek-V4.1-Flash-1214 1.5-bit, Strata. Strongest model. 223 GB download",
     "glm": "GLM-5.3-Flash 2-bit, llama.cpp. 109 GB download",
-    "deepseek": "DeepSeek-V4.1-Flash-1214 1.75-bit, llama.cpp. 232 GB download",
+    "deepseek-llama": "The same model at 1.75-bit on llama.cpp, as a fallback. 232 GB download",
 }
 
 
@@ -38,6 +40,16 @@ def served():
             return json.load(r)["data"][0]
     except (OSError, ValueError, LookupError):
         return None
+
+
+def warm_up(model):
+    # The first answer compiles GPU code and can take a minute; do it before saying Ready.
+    body = json.dumps({"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": "Hi"}]}).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"{URL}/chat/completions", body,
+                                                      {"Content-Type": "application/json"}), timeout=600).read()
+    except OSError as e:
+        print(f"\nThe model loaded, but a first test request failed: {e}. See 'colab-llm logs'.")
 
 
 def stop_local():
@@ -102,7 +114,7 @@ def start(model):
     else:
         # Switching models: stop the old one. Colab allows one SSH connection, so let the old tunnel close first.
         time.sleep(6)
-        colab("ssh", "-s", NAME, "--", "pkill -f '[l]lama-server|[v]llm serve|[h]f download'; sleep 3",
+        colab("ssh", "-s", NAME, "--", "~/.local/bin/strata launch --stop; pkill -f '[l]lama-server|[v]llm serve|[h]f download'; sleep 3",
               capture_output=True, stdin=subprocess.DEVNULL)
     gpu = gpu_name()
     if "RTX PRO 6000" not in gpu:
@@ -128,8 +140,9 @@ def start(model):
                      "'colab-llm stop' releases it.")
         print(f"\r\033[K{(time.time() - began) / 60:4.1f} min  {last_line('serve.log')[:90]}", end="", flush=True)
         time.sleep(5)
-    configure_pi()
-    print(f"\n\nReady.\n  API:    {URL}   model: {model}   key: anything\n  Agent:  colab-llm pi\n"
+    warm_up(served()["id"])
+    name = configure_pi()
+    print(f"\n\nReady.\n  API:    {URL}   model: {name}   key: anything\n  Agent:  colab-llm pi\n"
           f"  Stop:   colab-llm stop   ({f'automatic after {IDLE} unused minutes' if int(IDLE) else 'automatic stop is off'})")
 
 
@@ -141,9 +154,9 @@ def guided():
     print("\nA G4 uses about 10 to 12 units per hour.\n\n2. Pick a model:")
     names = list(MODELS)
     for i, name in enumerate(names, 1):
-        print(f"   {i}) {name:9} {MODELS[name]}")
+        print(f"   {i}) {name:15} {MODELS[name]}")
     choice = input("   Number, or Enter to quit: ").strip()
-    if choice not in ("1", "2", "3"):
+    if choice not in [str(i + 1) for i in range(len(names))]:
         return print("Nothing started. Run 'colab-llm' whenever you are ready.")
     start(names[int(choice) - 1])
     if shutil.which("pi") and input("\n3. Open the Pi coding agent now? [y/N] ").strip().lower() == "y":
@@ -154,6 +167,14 @@ def pi():
     if not served():
         sys.exit("No model is running. Start one with 'colab-llm start qwen'.")
     os.execvp("pi", ["pi", "--provider", "colab", "--model", configure_pi(), *sys.argv[2:]])
+
+
+def bench():
+    model = served()
+    if not model:
+        sys.exit("No model is running. Start one with 'colab-llm start qwen'.")
+    log = STATE / "bench.jsonl"
+    os.execvp("python3", ["python3", str(SERVE.with_name("bench.py")), URL, model["id"], str(log), *sys.argv[2:]])
 
 
 def status():
@@ -176,8 +197,8 @@ def main():
         start(args[0])
     elif cmd == "logs":
         os.execvp("tail", ["tail", "-n", "40", "-f", str(STATE / "serve.log")])
-    elif cmd in ("", "pi", "status", "stop"):
-        {"": guided, "pi": pi, "status": status, "stop": stop}[cmd]()
+    elif cmd in ("", "pi", "bench", "status", "stop"):
+        {"": guided, "pi": pi, "bench": bench, "status": status, "stop": stop}[cmd]()
     else:
         print(__doc__)
         sys.exit(cmd not in ("-h", "--help", "help"))

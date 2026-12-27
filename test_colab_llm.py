@@ -1,6 +1,6 @@
 """Offline checks with a fake `colab` command. Run: python3 test_colab_llm.py"""
 import ast, json, os, re, subprocess, tempfile, threading, unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parent / "colab-llm"
@@ -19,6 +19,20 @@ class Api(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps({"data": [{"id": "qwen", "max_model_len": 200000}]}).encode())
+
+    def do_POST(self):
+        """Counts words as tokens and answers with every 8-digit code it was sent."""
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        text = body["messages"][0]["content"]
+        n = len(text.split())
+        self.send_response(200)
+        self.end_headers()
+        answer = "codes " + " ".join(re.findall(r"code is (\d{8})", text))
+        for event in ({"choices": [{"delta": {"content": answer}}]},
+                      {"choices": [], "usage": {"prompt_tokens": n, "completion_tokens": 5,
+                                                "prompt_tokens_details": {"cached_tokens": n * 9 // 10}}}):
+            self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, *a):
         pass
@@ -54,6 +68,15 @@ class Test(unittest.TestCase):
         self.assertNotEqual(self.run_cli("start", "gpt").returncode, 0)
         self.assertFalse((self.home / "calls").exists())
 
+    def test_bench_against_fake_server(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        (self.home / ".local/state/colab-llm").mkdir(parents=True)
+        r = self.run_cli("bench", "--context", "4000", "--agents", "2", PORT=str(server.server_port))
+        server.shutdown()
+        self.assertIn("codes_found                4/4", r.stdout, r.stderr)
+        self.assertIn("reused                     0.9", r.stdout)
+
     def test_bad_idle_asks_for_nothing(self):
         self.assertIn("whole number", self.run_cli("start", "qwen", IDLE="30m").stderr)
         self.assertFalse((self.home / "calls").exists())
@@ -74,7 +97,7 @@ class Test(unittest.TestCase):
         self.assertTrue(scope["activity"]("renamed_metric 1\n", [])[0])
 
     def test_pi_config_is_merged_or_left_alone(self):
-        server = HTTPServer(("127.0.0.1", 0), Api)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = str(server.server_port)
         path = self.home / ".pi/agent/models.json"

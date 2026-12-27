@@ -31,7 +31,7 @@ else mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed255
 say "colab-llm"
 mkdir -p "$APP" "$BIN"
 SRC=$(dirname "${BASH_SOURCE[0]:-}")
-for f in colab-llm serve.py; do
+for f in colab-llm serve.py bench.py; do
   if [ -f "$SRC/serve.py" ] && [ -f "$SRC/install.sh" ]; then cp "$SRC/$f" "$APP/$f"
   else curl -fsSL "$RAW/$f" -o "$APP/$f"; fi
 done
