@@ -1,14 +1,16 @@
 """Offline checks with a fake `colab` command. Run: python3 test_colab_llm.py"""
-import ast, json, os, re, subprocess, tempfile, threading, unittest
+import ast, contextlib, io, json, os, re, subprocess, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+
+import gpu
 
 CLI = Path(__file__).resolve().parent / "colab-llm"
 FAKE = """#!/bin/bash
 echo "$*" >> "$HOME/calls"
 case "$1" in
   status) exit 1 ;;
-  new) exit "${NEW_RC:-0}" ;;
   exec) echo "Tesla T4" ;;
 esac
 """
@@ -41,7 +43,8 @@ class Api(BaseHTTPRequestHandler):
 class Test(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
-        for name, body in (("colab", FAKE), ("pi", '#!/bin/bash\necho "pi $*"\n')):
+        gpu = '#!/bin/bash\necho "gpu $*" >> "$HOME/calls"; exit "${NEW_RC:-0}"\n'
+        for name, body in (("colab", FAKE), ("python", gpu), ("pi", '#!/bin/bash\necho "pi $*"\n')):
             (self.home / name).write_text(body)
             (self.home / name).chmod(0o755)
 
@@ -61,12 +64,47 @@ class Test(unittest.TestCase):
 
     def test_no_gpu_available(self):
         r = self.run_cli("start", "qwen", NEW_RC="1")
-        self.assertIn("No G4 right now", r.stderr)
+        self.assertIn("Try again in a few hours", r.stderr)
+        self.assertEqual(self.calls().count("gpu "), 1)
         self.assertNotIn("exec", self.calls())
 
     def test_unknown_model_asks_for_nothing(self):
         self.assertNotEqual(self.run_cli("start", "gpt").returncode, 0)
         self.assertFalse((self.home / "calls").exists())
+
+    def test_gpu_request_is_sent_once_and_followed(self):
+        def run(status, seconds, arrives=None, text=""):
+            now, posts, kind = [0], [], {"accelerator": "G4"}
+
+            class Client:
+                def _get_assignment(self, *a, **k):
+                    return SimpleNamespace(token="t")
+
+                def _post_assignment(self, *a, **k):
+                    posts.append(1)
+                    now[0] += seconds
+                    error = OSError("x")
+                    error.response = SimpleNamespace(status_code=status, text=text)
+                    raise error
+
+                def list_assignments(self):
+                    late = arrives is not None and now[0] >= arrives
+                    return [SimpleNamespace(accelerator="T4", endpoint="other")] + (
+                        [SimpleNamespace(accelerator="G4", endpoint="mine")] if late else [])
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                got = gpu.request(Client(), "nb", kind, set(), lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
+            self.assertEqual(len(posts), 1)
+            return got and got.endpoint, now[0]
+
+        self.assertEqual(run(503, 30, arrives=200)[0], "mine")      # cut off, machine starts later
+        self.assertIsNone(run(503, 30)[0])                          # cut off, none starts
+        self.assertLess(run(503, 1)[1], 60)                         # quick refusal: no long wait
+        for status, text in ((412, ""), (503, '{"outcome": 5}')):
+            with self.assertRaises(SystemExit):
+                run(status, 1, text=text)
+        with self.assertRaises(OSError):
+            run(400, 1)
 
     def test_bench_against_fake_server(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Api)

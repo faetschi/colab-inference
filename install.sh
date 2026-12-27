@@ -6,6 +6,7 @@ set -euo pipefail
 RAW=https://raw.githubusercontent.com/faetschi/colab-inference/main
 APP=$HOME/.local/share/colab-llm
 BIN=$HOME/.local/bin
+CLI=google-colab-cli==0.8.1  # gpu.py uses its internals: test before raising
 export PATH=$BIN:$HOME/.pi/agent/bin:$PATH
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -16,11 +17,11 @@ done
 
 say "Colab CLI (Google's official tool)"
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install -q --force google-colab-cli
+uv tool install -q --force "$CLI"
 if "$(uv tool dir)/google-colab-cli/bin/python" -c 'import keyring,sys; sys.exit(keyring.get_keyring().priority > 0)'; then
   # Without a keyring (WSL, servers) the CLI asks for a Google login on every command.
   echo "No desktop keyring here: your Colab login will be kept in ~/.local/share/python_keyring (readable only by you)."
-  uv tool install -q --force google-colab-cli --with keyrings.alt
+  uv tool install -q --force "$CLI" --with keyrings.alt
 fi
 colab version
 
@@ -31,7 +32,7 @@ else mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed255
 say "colab-llm"
 mkdir -p "$APP" "$BIN"
 SRC=$(dirname "${BASH_SOURCE[0]:-}")
-for f in colab-llm serve.py bench.py; do
+for f in colab-llm serve.py bench.py gpu.py; do
   if [ -f "$SRC/serve.py" ] && [ -f "$SRC/install.sh" ]; then cp "$SRC/$f" "$APP/$f"
   else curl -fsSL "$RAW/$f" -o "$APP/$f"; fi
 done

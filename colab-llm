@@ -108,9 +108,12 @@ def start(model):
     if served():
         sys.exit(f"Port {PORT} already answers. Stop that server or set PORT to another number.")
     if colab("status", "-s", NAME, capture_output=True).returncode:
-        print("Asking Colab for a G4 GPU (up to 10 minutes when they are scarce) ...", flush=True)
-        if colab("new", "-s", NAME, "--gpu", "G4").returncode:
-            sys.exit("No G4 right now, nothing was reserved. Try again later, or check that your plan includes it.")
+        print("Asking Colab for a G4 GPU. This can take up to 6 minutes ...", flush=True)
+        python = Path(shutil.which("colab")).resolve().with_name("python")
+        if subprocess.run([python, SERVE.with_name("gpu.py"), NAME, "G4"]).returncode:
+            print("\nNo G4 this time. Machines on your account now:", flush=True)
+            colab("sessions")
+            sys.exit("Try again in a few hours. Many attempts in a row can get an account blocked.")
     else:
         # Switching models: stop the old one. Colab allows one SSH connection, so let the old tunnel close first.
         time.sleep(6)
