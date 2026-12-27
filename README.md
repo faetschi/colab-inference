@@ -41,7 +41,7 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 ## Know before you start
 
 - **Units:** a G4 uses about 10 to 12 units per hour. Google AI Pro includes 200 a month. Downloads count too.
-- **Automatic stop:** after 30 minutes without requests the GPU is released, even if your PC is off. Run `colab-llm stop` when you are done to save those 30 minutes.
+- **Automatic stop:** after 15 minutes without requests the GPU is released, even if your PC is off. Change it with `IDLE=60 colab-llm start qwen`, or `IDLE=0` for never. Still run `colab-llm stop` when you are done, to save those minutes.
 - **G4s are often unavailable,** and Google has at times limited them to higher plans. A failed request costs nothing.
 - **Models never touch your disk.** They download straight to the Colab machine's temporary cloud disk (about 250 GB on a G4), over Google's connection. Your PC only holds the small tools.
 - **Everything on the Colab machine is deleted** when it stops, so each new start downloads again.

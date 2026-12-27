@@ -17,7 +17,7 @@ Put these in front of `colab-llm start`:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | 8080 | Local port. Also set it for `pi` and `status` |
-| `IDLE` | 30 | Minutes without requests before the GPU is released. 0 turns this off |
+| `IDLE` | 15 | Minutes without requests before the GPU is released. 0 turns this off |
 | `AGENTS` | 1 | `glm`, `deepseek`: requests served at once |
 | `CTX` | 65536 | `glm`, `deepseek`: context in tokens, shared by all agents |
 | `EXTRA` | | `glm`, `deepseek`: extra `llama-server` flags |

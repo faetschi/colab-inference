@@ -6,7 +6,7 @@ MODEL = os.environ["MODEL"]                       # qwen (vLLM), glm or deepseek
 AGENTS = os.environ.get("AGENTS", "1")            # llama.cpp: requests served at once; they share CTX
 CTX = os.environ.get("CTX", "65536")              # llama.cpp: context in tokens
 EXTRA = shlex.split(os.environ.get("EXTRA", ""))  # llama.cpp: extra llama-server flags
-IDLE = int(os.environ.get("IDLE", "30"))          # minutes without requests before the GPU is released; 0 = never
+IDLE = int(os.environ.get("IDLE", "15"))          # minutes without requests before the GPU is released; 0 = never
 LLAMA = "b13721"                                  # llama.cpp release; raise it for newer models
 
 DISK = "/content/models"
