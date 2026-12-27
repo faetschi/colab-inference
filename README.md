@@ -48,4 +48,4 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 
 Status: the launch, tunnel, API, Pi and automatic stop were tested on a Colab T4 with small models on both engines. The three models above have not been run on a G4 yet.
 
-More: [setup guide](docs/guide.md)
+More: [setup guide](docs/guide.md), [inference improvement plan](docs/inference-plan.md)
