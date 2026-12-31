@@ -7,11 +7,12 @@
   colab-llm pi               open the Pi coding agent on the running model
   colab-llm bench            measure speed, context reuse and recall: --context 2000 --agents 1
   colab-llm stop             release the GPU now
+  colab-llm project [ID]     show or set the Google Cloud project used to request the GPU
 
 Environment: PORT (8080), IDLE (15: minutes unused before the GPU is released, 0 = never),
-             AGENTS (1), CTX (context in tokens), EXTRA (engine flags). See docs/guide.md.
+             AGENTS (1), CTX (context in tokens), EXTRA (engine flags), COLAB_PROJECT. See docs/guide.md.
 """
-import json, os, shutil, subprocess, sys, time, urllib.request
+import json, os, re, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 NAME = "colab-llm"
@@ -31,6 +32,26 @@ MODELS = {
 
 def colab(*args, **kw):
     return subprocess.run(["colab", *args], text=True, **kw)
+
+
+PROJECT_FILE = HOME / ".config/colab-llm/project"
+PROJECT_HELP = """Colab's official API needs a Google Cloud project (free, no billing):
+   1. Open https://console.cloud.google.com/apis/library/colaboratory.googleapis.com
+      with the same Google account.
+   2. Create a project if you have none, then click Enable.
+   3. Copy the project ID."""
+
+
+def project():
+    saved = PROJECT_FILE.read_text().strip() if PROJECT_FILE.exists() else ""
+    return os.environ.get("COLAB_PROJECT") or saved
+
+
+def save_project(value):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", value):
+        sys.exit(f"'{value}' is not a project ID. It has lower-case letters, digits and hyphens, like my-project-123.")
+    PROJECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PROJECT_FILE.write_text(value + "\n")
 
 
 def served():
@@ -78,7 +99,7 @@ def gpu_name():
                 return out.stdout.strip()
         except subprocess.TimeoutExpired:
             pass
-    return "no answer from the machine"
+    return None
 
 
 def configure_pi():
@@ -89,11 +110,11 @@ def configure_pi():
     except ValueError:
         sys.exit(f"{path} is not plain JSON, so it was left alone. Add {URL} there by hand.")
     context = model.get("max_model_len") or model.get("meta", {}).get("n_ctx") or 65536
+    entry = {"id": model["id"], "reasoning": True, "contextWindow": context, "maxTokens": min(32768, context // 2)}
+    if model["id"].startswith("qwen"):  # Qwen4 rejects Pi's default "medium": it knows low, high and xhigh
+        entry["thinkingLevelMap"] = {"minimal": "low", "medium": "high", "xhigh": "xhigh"}
     config.setdefault("providers", {})["colab"] = {
-        "baseUrl": URL, "api": "openai-completions", "apiKey": "none",
-        "models": [{"id": model["id"], "reasoning": True, "contextWindow": context,
-                    "maxTokens": min(32768, context // 2)}],
-    }
+        "baseUrl": URL, "api": "openai-completions", "apiKey": "none", "models": [entry]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=2) + "\n")
     return model["id"]
@@ -104,14 +125,17 @@ def start(model):
         sys.exit(f"Unknown model '{model}'. Choose: {', '.join(MODELS)}")
     if not (IDLE.isascii() and IDLE.isdigit()):
         sys.exit("IDLE must be a whole number of minutes, or 0 to keep the GPU until you stop it.")
+    new = colab("status", "-s", NAME, capture_output=True).returncode != 0
+    if new and not project():
+        sys.exit(f"{PROJECT_HELP}\nThen run: colab-llm project YOUR-PROJECT-ID")
     stop_local()
     if served():
         sys.exit(f"Port {PORT} already answers. Stop that server or set PORT to another number.")
-    if colab("status", "-s", NAME, capture_output=True).returncode:
+    if new:
         print("Asking Colab for a G4 GPU. This can take up to 6 minutes ...", flush=True)
         python = Path(shutil.which("colab")).resolve().with_name("python")
-        if subprocess.run([python, SERVE.with_name("gpu.py"), NAME, "G4"]).returncode:
-            print("\nNo G4 this time. Machines on your account now:", flush=True)
+        if subprocess.run([python, SERVE.with_name("gpu.py"), NAME, "G4", project()]).returncode:
+            print("\nNo G4 machine. Machines on your account now:", flush=True)
             colab("sessions")
             sys.exit("Try again in a few hours. Many attempts in a row can get an account blocked.")
     else:
@@ -120,6 +144,9 @@ def start(model):
         colab("ssh", "-s", NAME, "--", "~/.local/bin/strata launch --stop; pkill -f '[l]lama-server|[v]llm serve|[h]f download'; sleep 3",
               capture_output=True, stdin=subprocess.DEVNULL)
     gpu = gpu_name()
+    if gpu is None:
+        sys.exit(f"The new machine does not answer yet. It is still yours and uses units: run 'colab-llm start {model}' "
+                 "again, or 'colab-llm stop' to release it.")
     if "RTX PRO 6000" not in gpu:
         colab("stop", "-s", NAME)
         sys.exit(f"Colab did not give you a G4, so the machine was released. Got: {gpu}")
@@ -154,6 +181,12 @@ def guided():
     print("1. Google account. If a link appears, open it, sign in with your Google AI account and paste the code.\n")
     if colab("usage").returncode:
         sys.exit("Google sign-in failed. Run 'colab-llm' to try again.")
+    if not project():
+        print(f"\n{PROJECT_HELP}")
+        value = input("   Project ID, or Enter to quit: ").strip()
+        if not value:
+            return print("Nothing started. Run 'colab-llm' whenever you are ready.")
+        save_project(value)
     print("\nA G4 uses about 10 to 12 units per hour.\n\n2. Pick a model:")
     names = list(MODELS)
     for i, name in enumerate(names, 1):
@@ -198,6 +231,10 @@ def main():
     cmd, args = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if cmd == "start" and len(args) == 1:
         start(args[0])
+    elif cmd == "project" and len(args) < 2:
+        if args:
+            save_project(args[0])
+        print(project() or PROJECT_HELP)
     elif cmd == "logs":
         os.execvp("tail", ["tail", "-n", "40", "-f", str(STATE / "serve.log")])
     elif cmd in ("", "pi", "bench", "status", "stop"):

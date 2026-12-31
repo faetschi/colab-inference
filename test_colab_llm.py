@@ -49,7 +49,7 @@ class Test(unittest.TestCase):
             (self.home / name).chmod(0o755)
 
     def run_cli(self, *args, **env):
-        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.home}:{os.environ['PATH']}", "PORT": "1", **env}
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{self.home}:{os.environ['PATH']}", "PORT": "1", "COLAB_PROJECT": "test-project", **env}
         env.pop("PI_CODING_AGENT_DIR", None)
         return subprocess.run(["python3", str(CLI), *args], env=env, text=True, capture_output=True, timeout=60)
 
@@ -65,6 +65,7 @@ class Test(unittest.TestCase):
     def test_no_gpu_available(self):
         r = self.run_cli("start", "qwen", NEW_RC="1")
         self.assertIn("Try again in a few hours", r.stderr)
+        self.assertIn("G4 test-project", self.calls())
         self.assertEqual(self.calls().count("gpu "), 1)
         self.assertNotIn("exec", self.calls())
 
@@ -72,39 +73,48 @@ class Test(unittest.TestCase):
         self.assertNotEqual(self.run_cli("start", "gpt").returncode, 0)
         self.assertFalse((self.home / "calls").exists())
 
-    def test_gpu_request_is_sent_once_and_followed(self):
-        def run(status, seconds, arrives=None, text=""):
-            now, posts, kind = [0], [], {"accelerator": "G4"}
+    def test_gpu_request_and_its_errors(self):
+        done = {"done": True, "response": {"connectionInfo": {"url": "https://8080-gpu-x.dev"}}}
+        sold_out = {"done": True, "error": {"message": "x", "details": [{"reason": "NO_RUNTIMES"}]}}
 
-            class Client:
-                def _get_assignment(self, *a, **k):
-                    return SimpleNamespace(token="t")
+        def run(*replies):
+            sent = []
 
-                def _post_assignment(self, *a, **k):
-                    posts.append(1)
-                    now[0] += seconds
-                    error = OSError("x")
-                    error.response = SimpleNamespace(status_code=status, text=text)
-                    raise error
+            class Http:
+                def request(self, method, url, headers, **kw):
+                    sent.append(method)
+                    status, body = replies[min(len(sent), len(replies)) - 1]
+                    return SimpleNamespace(status_code=status, json=lambda: body)
 
-                def list_assignments(self):
-                    late = arrives is not None and now[0] >= arrives
-                    return [SimpleNamespace(accelerator="T4", endpoint="other")] + (
-                        [SimpleNamespace(accelerator="G4", endpoint="mine")] if late else [])
+            clock = iter(range(0, 10000, 100)).__next__
+            try:
+                return gpu.create(Http(), "my-project", "G4", "r1", clock), sent
+            except SystemExit as e:
+                return str(e), sent
 
-            with contextlib.redirect_stdout(io.StringIO()):
-                got = gpu.request(Client(), "nb", kind, set(), lambda: now[0], lambda s: now.__setitem__(0, now[0] + s))
-            self.assertEqual(len(posts), 1)
-            return got and got.endpoint, now[0]
+        pending = (200, {"name": "operations/1"})
+        self.assertEqual(run(pending, (200, done)), ("https://8080-gpu-x.dev", ["POST", "GET"]))
+        self.assertIn("NO_RUNTIMES", run(pending, (200, sold_out))[0])
+        self.assertIn("apis/library", run((403, {"error": {"message": "disabled"}}))[0])
+        message, sent = run(pending)  # never finishes
+        self.assertIn("did not answer", message)
+        self.assertEqual(sent.count("POST"), 1)
 
-        self.assertEqual(run(503, 30, arrives=200)[0], "mine")      # cut off, machine starts later
-        self.assertIsNone(run(503, 30)[0])                          # cut off, none starts
-        self.assertLess(run(503, 1)[1], 60)                         # quick refusal: no long wait
-        for status, text in ((412, ""), (503, '{"outcome": 5}')):
-            with self.assertRaises(SystemExit):
-                run(status, 1, text=text)
-        with self.assertRaises(OSError):
-            run(400, 1)
+    def test_silent_new_machine_is_kept(self):
+        (self.home / "colab").write_text(FAKE.replace('echo "Tesla T4"', "exit 1"))
+        r = self.run_cli("start", "qwen")
+        self.assertIn("still yours", r.stderr)
+        self.assertNotIn("stop -s", self.calls())
+
+    def test_missing_project_asks_for_nothing(self):
+        r = self.run_cli("start", "qwen", COLAB_PROJECT="")
+        self.assertIn("colab-llm project", r.stderr)
+        self.assertNotIn("gpu ", self.calls())
+
+    def test_project_is_saved_and_checked(self):
+        self.assertIn("not a project ID", self.run_cli("project", "My Project").stderr)
+        self.run_cli("project", "my-project-1", COLAB_PROJECT="")
+        self.assertIn("my-project-1", self.run_cli("project", COLAB_PROJECT="").stdout)
 
     def test_bench_against_fake_server(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
@@ -146,6 +156,7 @@ class Test(unittest.TestCase):
         providers = json.loads(path.read_text())["providers"]
         self.assertEqual(providers["mine"], {"baseUrl": "x"})
         self.assertEqual(providers["colab"]["models"][0]["contextWindow"], 200000)
+        self.assertEqual(providers["colab"]["models"][0]["thinkingLevelMap"]["medium"], "high")
         path.write_text("{ // comment\n}")
         self.assertNotEqual(self.run_cli("pi", PORT=port).returncode, 0)
         self.assertEqual(path.read_text(), "{ // comment\n}")

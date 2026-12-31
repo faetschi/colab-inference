@@ -6,6 +6,7 @@ Run a large open model on a Google Colab **G4** (RTX PRO 6000, 96 GB) and use it
 
 1. **Google AI Pro or Ultra** (or Colab Pro / Pro+). This pays for the GPU.
 2. **Linux, or Windows with WSL.** To get WSL, run `wsl --install -d Ubuntu` in PowerShell.
+3. **A free Google Cloud project** with the [Colaboratory API](https://console.cloud.google.com/apis/library/colaboratory.googleapis.com) enabled, on the same Google account. No billing needed. The installer asks for its project ID.
 
 That's all. You don't need your own GPU or disk space for the models. The installer sets up the rest and tells you if something is missing.
 
@@ -44,7 +45,7 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 
 - **Units:** a G4 uses about 10 to 12 units per hour. Google AI Pro includes 200 a month. Downloads count too.
 - **Automatic stop:** after 15 minutes without requests the GPU is released, even if your PC is off. Change it with `IDLE=60 colab-llm start qwen`, or `IDLE=0` for never. Still run `colab-llm stop` when you are done, to save those minutes.
-- **G4s are often unavailable,** and Google has at times limited them to higher plans. `colab-llm` sends one request and waits up to 5 minutes for it. If that fails, try again in a few hours: users report blocked accounts after many attempts in a row.
+- **G4s are often unavailable,** and Google has at times limited them to higher plans. `colab-llm` sends one request through Colab's official API and tells you if Google has none free (`NO_RUNTIMES`). Try again in a few hours, not over and over: users report blocked accounts.
 - **Models never touch your disk.** They download straight to the Colab machine's temporary cloud disk (about 250 GB on a G4), over Google's connection. Your PC only holds the small tools.
 - **Everything on the Colab machine is deleted** when it stops, so each new start downloads again.
 

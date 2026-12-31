@@ -4,7 +4,7 @@
 
 1. Run the install command from the [README](../README.md) in a WSL or Linux terminal.
 2. Open the link it prints, sign in with the Google account that has your AI plan, and paste the code back.
-3. Pick a model. Asking for a G4 can take up to 6 minutes.
+3. Pick a model. The first time, give your Google Cloud project ID (see the [README](../README.md#prerequisites)).
 4. Wait for `Ready`, then run `colab-llm pi` or connect your own client.
 5. Run `colab-llm stop` when you are done, and check that it lists no active sessions.
 
@@ -56,9 +56,10 @@ Results are also added to `~/.local/state/colab-llm/bench.jsonl`.
 | `Missing ...` during install | `sudo apt install curl openssh-client python3 procps xz-utils` |
 | Tunnel fails and your SSH key has a passphrase | The tunnel runs in the background and cannot ask for it. Load the key with `ssh-add` first |
 | The API is gone after a break | The automatic stop released the GPU. `start` again, or raise `IDLE` |
-| `No G4 this time` | Try again in a few hours, not over and over. If the list below it shows a G4, release it with `colab stop -s NAME` |
+| `no free G4 ... (NO_RUNTIMES)` | Google is sold out. Try again in a few hours, not over and over |
+| `Google refused` | Read the reason. Usually the project ID is wrong or the API is not enabled: `colab-llm project` shows the ID |
+| `does not answer yet` | `start` again, or `stop`. The machine uses units until you do |
 | `A G4 is already running` | Another G4 is on your account, for example in a browser tab. Release it first |
-| `Google is refusing this account` | Stop trying for a few hours, then check that Colab works in the browser |
 | `The server stopped` | `colab-llm logs`, then `start` again (keeps the downloads) or `stop` |
 | API stops answering | `colab-llm status`. If the session is still listed, run `start` with the same model |
 | Port already answers | `PORT=8090 colab-llm start qwen` |
