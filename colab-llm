@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run an LLM on a Google Colab G4 GPU and use it as a local OpenAI-compatible API.
+"""Run an LLM on a Google Colab GPU and use it as a local OpenAI-compatible API.
 
   colab-llm                  guided setup and start
   colab-llm start MODEL      start or switch model: qwen, deepseek, glm, deepseek-llama
+        --gpu T4|L4|A100     a smaller GPU instead of the G4, for qwen only
   colab-llm status | logs    see what is running
   colab-llm pi               open the Pi coding agent on the running model
   colab-llm bench            measure speed, context reuse and recall: --context 2000 --agents 1
@@ -22,6 +23,8 @@ PORT = os.environ.get("PORT", "8080")
 IDLE = os.environ.get("IDLE", "15")
 URL = f"http://localhost:{PORT}/v1"
 SERVE = Path(__file__).resolve().parent / "serve.py"
+# What nvidia-smi must report for each GPU we ask for.
+GPUS = {"G4": "RTX PRO 6000", "L4": "L4", "A100": "A100", "T4": "T4"}
 MODELS = {
     "qwen": "Qwen4-35B-A3B, vLLM. Best for several agents at once. 60 GB download",
     "deepseek": "DeepSeek-V4.1-Flash-1214 1.5-bit, Strata. Strongest model. 223 GB download",
@@ -120,9 +123,13 @@ def configure_pi():
     return model["id"]
 
 
-def start(model):
+def start(model, card="G4"):
     if model not in MODELS:
         sys.exit(f"Unknown model '{model}'. Choose: {', '.join(MODELS)}")
+    if card not in GPUS:
+        sys.exit(f"Unknown GPU '{card}'. Choose: {', '.join(GPUS)}")
+    if card != "G4" and model != "qwen":
+        sys.exit(f"'{model}' needs the G4. On a {card}, use 'colab-llm start qwen --gpu {card}'.")
     if not (IDLE.isascii() and IDLE.isdigit()):
         sys.exit("IDLE must be a whole number of minutes, or 0 to keep the GPU until you stop it.")
     new = colab("status", "-s", NAME, capture_output=True).returncode != 0
@@ -132,10 +139,10 @@ def start(model):
     if served():
         sys.exit(f"Port {PORT} already answers. Stop that server or set PORT to another number.")
     if new:
-        print("Asking Colab for a G4 GPU. This can take up to 6 minutes ...", flush=True)
+        print(f"Asking Colab for a {card} GPU. This can take up to 6 minutes ...", flush=True)
         python = Path(shutil.which("colab")).resolve().with_name("python")
-        if subprocess.run([python, SERVE.with_name("gpu.py"), NAME, "G4", project()]).returncode:
-            print("\nNo G4 machine. Machines on your account now:", flush=True)
+        if subprocess.run([python, SERVE.with_name("gpu.py"), NAME, card, project()]).returncode:
+            print(f"\nNo {card} machine. Machines on your account now:", flush=True)
             colab("sessions")
             sys.exit("Try again in a few hours. Many attempts in a row can get an account blocked.")
     else:
@@ -147,14 +154,19 @@ def start(model):
     if gpu is None:
         sys.exit(f"The new machine does not answer yet. It is still yours and uses units: run 'colab-llm start {model}' "
                  "again, or 'colab-llm stop' to release it.")
-    if "RTX PRO 6000" not in gpu:
+    if GPUS[card] not in gpu:
+        if not new:
+            sys.exit(f"The running machine is a {gpu}, not a {card}. Run 'colab-llm stop' first, or pick its GPU.")
         colab("stop", "-s", NAME)
-        sys.exit(f"Colab did not give you a G4, so the machine was released. Got: {gpu}")
+        sys.exit(f"Colab did not give you a {card}, so the machine was released. Got: {gpu}")
     print("GPU:", gpu)
 
     env = [x for k in ("IDLE", "AGENTS", "CTX", "EXTRA") if k in os.environ for x in ("--env", f"{k}={os.environ[k]}")]
-    job = background(["colab", "exec", "-s", NAME, "--timeout", "0", "--env", f"MODEL={model}", *env,
+    def launch():
+        return background(["colab", "exec", "-s", NAME, "--timeout", "0", "--env", f"MODEL={model}", "--env", f"GPU={card}", *env,
                       "-f", str(SERVE)], "serve.log")
+
+    job = launch()
     # --proxy-mode would create (and bill) a new machine if this one is gone, hence the status check.
     background(["bash", "-c", f"while colab status -s {NAME} ; do ssh -N -L {PORT}:127.0.0.1:18080 "
                 "-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StrictHostKeyChecking=no "
@@ -162,11 +174,17 @@ def start(model):
                 f"-o ProxyCommand='colab ssh --proxy-mode -s {NAME} ' root@colab; sleep 5; done"], "tunnel.log")
 
     print(f"Starting {model}. The download takes a while; Ctrl-C leaves it running.")
-    began = time.time()
+    began, retried = time.time(), False
+    again = f"colab-llm start {model}" + ("" if card == "G4" else f" --gpu {card}")
     while not served():
-        if job.poll() is not None or "Connection was lost" in last_line("serve.log"):
+        lost = "Connection was lost" in last_line("serve.log")
+        # A fresh machine often drops the first connection before the server script has started.
+        if lost and not retried and time.time() - began < 90:
+            job.kill()
+            job, retried = launch(), True
+        elif job.poll() is not None or lost:
             sys.exit(f"The server stopped. Last line: {last_line('serve.log')}\n"
-                     f"See 'colab-llm logs'. The GPU is still reserved: 'colab-llm start {model}' tries again, "
+                     f"See 'colab-llm logs'. The GPU is still reserved: '{again}' tries again, "
                      "'colab-llm stop' releases it.")
         print(f"\r\033[K{(time.time() - began) / 60:4.1f} min  {last_line('serve.log')[:90]}", end="", flush=True)
         time.sleep(5)
@@ -231,6 +249,8 @@ def main():
     cmd, args = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if cmd == "start" and len(args) == 1:
         start(args[0])
+    elif cmd == "start" and len(args) == 3 and args[1] == "--gpu":
+        start(args[0], args[2].upper())
     elif cmd == "project" and len(args) < 2:
         if args:
             save_project(args[0])

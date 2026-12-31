@@ -23,6 +23,7 @@ It installs Google's [Colab CLI](https://github.com/googlecolab/google-colab-cli
 ```bash
 colab-llm               # guided start
 colab-llm start qwen    # start, or switch model
+colab-llm start qwen --gpu L4   # a smaller GPU: T4, L4 or A100
 colab-llm pi            # coding agent on the running model
 colab-llm status        # what is running, units left
 colab-llm logs
@@ -49,6 +50,6 @@ Start with `qwen`: it is the smallest download, fits fully on the GPU, and vLLM 
 - **Models never touch your disk.** They download straight to the Colab machine's temporary cloud disk (about 250 GB on a G4), over Google's connection. Your PC only holds the small tools.
 - **Everything on the Colab machine is deleted** when it stops, so each new start downloads again.
 
-Status: the launch, tunnel, API, Pi and automatic stop were tested on a Colab T4 with small models on both engines. The models above have not been run on a G4 yet.
+Status: the launch, tunnel, API, Pi and automatic stop were tested on a Colab T4 and L4 ([results](docs/gpu-results.md)). The models above have not been run on a G4 yet.
 
-More: [setup guide](docs/guide.md), [inference improvement plan](docs/inference-plan.md)
+More: [setup guide](docs/guide.md), [GPU results](docs/gpu-results.md), [inference improvement plan](docs/inference-plan.md)

@@ -31,6 +31,14 @@ EXTRA="--fit off -ngl all --moe-cache-fit" colab-llm start glm   # may be faster
 
 All models except `qwen` are larger than the GPU's memory, so part of them runs from normal RAM.
 
+## Smaller GPUs
+
+`--gpu T4`, `L4` or `A100` runs `qwen` only, on llama.cpp with a more compressed build. The other models need the G4.
+
+```bash
+colab-llm start qwen --gpu L4
+```
+
 ## Measure
 
 ```bash

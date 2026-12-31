@@ -1,4 +1,4 @@
-# Runs ON the Colab G4, sent there by `colab-llm start`. Settings arrive as environment variables.
+# Runs ON the Colab GPU, sent there by `colab-llm start`. Settings arrive as environment variables.
 # Stays in the foreground so the Colab kernel counts as busy while the API is in use.
 import glob, os, re, shlex, shutil, subprocess, threading, time, urllib.request
 
@@ -7,8 +7,12 @@ AGENTS = os.environ.get("AGENTS", "1")            # not for vLLM: requests serve
 CTX = os.environ.get("CTX") or ("262144" if MODEL == "deepseek" else "65536")  # Strata: per agent, llama.cpp: shared
 EXTRA = shlex.split(os.environ.get("EXTRA", ""))  # extra flags for the engine; they win over the ones below
 IDLE = int(os.environ.get("IDLE", "15"))          # minutes without requests before the GPU is released; 0 = never
-LLAMA = "b13721"                                  # llama.cpp release; raise it for newer models
+LLAMA = "b13837"                                  # llama.cpp release; raise it for newer models
 STRATA = "v0.2.44"
+GPU = os.environ.get("GPU", "G4")
+# Smaller cards run qwen on llama.cpp: a compressed build that fits, with its large lookup table left in RAM.
+# T4 also keeps the experts of 18 layers in RAM.
+SMALL = {"T4": ("UD-IQ2_XXS", ["--n-cpu-moe", "18"]), "L4": ("UD-Q3_K_XL", []), "A100": ("UD-Q5_K_XL", [])}
 
 DISK = "/content/models"
 # Port 18080 because Colab itself uses 8080 on the machine.
@@ -75,7 +79,7 @@ for old in glob.glob(f"{DISK}/*"):
 os.environ["HF_HOME"] = f"{DISK}/{MODEL}"
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv && free -g && df -h /content")
 
-if MODEL == "qwen":
+if MODEL == "qwen" and GPU == "G4":
     # Own venv, so vLLM's torch does not fight Colab's.
     sh("pip install -q uv && uv venv -q --allow-existing /content/vllm && "
        "uv pip install -q -p /content/vllm/bin/python 'vllm==0.36.0' && "
@@ -120,6 +124,10 @@ if MODEL == "deepseek-llama":
     sh(f"hf download {repo} --include '*RCO-IQ1_M*.gguf' --include '*Engram-IQ4_NL.gguf' --local-dir {DISK}/{MODEL}")
     model = ["-m", one(f"{DISK}/{MODEL}/*IQ1_M-00001-of-*.gguf"), "--ple", one(f"{DISK}/{MODEL}/*Engram*.gguf"),
              "--temp", "1.0", "--top-p", "1.0"]
+elif MODEL == "qwen":
+    quant, offload = SMALL[GPU]
+    model = ["-hf", f"unsloth/Qwen4-35B-A3B-GGUF:{quant}", "--no-mmproj", "--load-mode", "mmap", "--lazy-mode", "on",
+             "-ot", "per_layer_token_embd=CPU", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2", *offload]
 else:
     model = ["-hf", "unsloth/GLM-5.3-Flash-GGUF:UD-Q2_K_XL", "--no-mmproj"]
 

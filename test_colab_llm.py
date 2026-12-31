@@ -106,6 +106,14 @@ class Test(unittest.TestCase):
         self.assertIn("still yours", r.stderr)
         self.assertNotIn("stop -s", self.calls())
 
+    def test_other_gpu(self):
+        r = self.run_cli("start", "deepseek", "--gpu", "L4")
+        self.assertIn("needs the G4", r.stderr)
+        self.assertFalse((self.home / "calls").exists())
+        r = self.run_cli("start", "qwen", "--gpu", "a100")  # the fake machine says it is a T4
+        self.assertIn("did not give you a A100", r.stderr)
+        self.assertIn("A100 test-project", self.calls())
+
     def test_missing_project_asks_for_nothing(self):
         r = self.run_cli("start", "qwen", COLAB_PROJECT="")
         self.assertIn("colab-llm project", r.stderr)
